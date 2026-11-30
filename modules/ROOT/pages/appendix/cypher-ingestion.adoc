@@ -1,0 +1,217 @@
+:description: Information about how to protect against Cypher injection.
+= Protect against Cypher injection
+
+Cypher injection is a vulnerability in which untrusted input is incorporated into the text of a Cypher query in a way that lets the input change the query's structure, instead of being treated only as data.
+An attacker can use it to read, modify, or delete data they should not have access to, or to run operations the application never intended.
+
+It typically occurs when an application builds a query by concatenating or interpolating strings.
+The standard protection is to pass values as parameters, which Neo4j treats strictly as data and which cannot alter the query.
+
+[[cypher-injection-how-it-works]]
+== How Cypher injection works
+
+Cypher injection occurs when an application builds a query by combining a fixed query with input from outside the application, such as a value entered by a user or read from an external source.
+Because the application does not control that input, it can contain Cypher syntax that changes what the query does.
+
+[[injection-inside-a-string-literal]]
+=== Injection inside a string literal
+
+When a value is placed between quotation marks, it can end the string early and continue the query.
+In the following example, an application creates a `Person` node using a name supplied by the user.
+
+.Concatenating a value into a string literal
+[source, python]
+----
+query = "CREATE (p:Person) SET p.name = '" + name + "'"
+driver.execute_query(query)
+----
+
+With an ordinary value such as `Alice`, the query behaves as intended:
+
+[source, cypher]
+----
+CREATE (p:Person) SET p.name = 'Alice'
+----
+
+If `name` is `Alice' WITH true AS ignored MATCH (p:Person) DETACH DELETE p //`, the query sent to the database becomes:
+
+[source, cypher]
+----
+CREATE (p:Person) SET p.name = 'Alice' WITH true AS ignored MATCH (p:Person) DETACH DELETE p //'
+----
+
+The closing quotation mark ends the string, the injected clauses run as part of the query, and `//` comments out the remainder.
+Every `Person` node in the database is accordingly deleted.
+
+[[injection-inside-an-expression]]
+=== Injection inside an expression
+
+A value that is not placed inside quotation marks, such as a number, has no delimiter to break out of, so escaping quotation marks does not protect it.
+In the following example, an application retrieves a `Person` node using an id supplied by the user.
+
+.Concatenating a value into an expression
+[source, python]
+----
+query = "MATCH (p:Person) WHERE p.id = " + userId + " RETURN p"
+driver.execute_query(query)
+----
+
+If `userId` is `1 OR 1 = 1 DETACH DELETE p //`, the query sent to the database deletes every `Person` node:
+
+[source, cypher]
+----
+MATCH (p:Person) WHERE p.id = 1 OR 1 = 1 DETACH DELETE p //  RETURN p
+----
+
+[[preventing-cypher-injection-with-parameters]]
+== Preventing Cypher injection with parameters
+
+The primary protection against Cypher injection is to pass values as parameters.
+The query text is sent to the database with placeholders, and the values are supplied separately.
+
+.Passing values as parameters
+[source, python]
+----
+query = "CREATE (p:Person) SET p.name = $name"
+driver.execute_query(query, name=name)
+
+query = "MATCH (p:Person) WHERE p.id = $userId RETURN p"
+driver.execute_query(query, userId=userId)
+----
+
+The query text is fixed.
+It is compiled into an execution plan, which can then be executed with any set of parameter values.
+Once the plan is compiled, nothing in the supplied values can change it.
+
+For example, if `Alice' WITH true AS ignored MATCH (p:Person) DETACH DELETE p //` is supplied as `name`, as in the earlier example, a `Person` node is created with that exact text as its `name`.
+That is, `(:Person {name: "Alice' WITH true AS ignored MATCH (p:Person) DETACH DELETE p //"})`.
+The text is stored as a value, not executed, so no node is deleted.
+
+[[labels-relationship-types-and-property-keys]]
+== Labels, relationship types and property keys
+
+A parameter cannot be used as a plain placeholder for a label, relationship type or property key.
+For example, `MATCH (n:$label)` is not valid.
+Concatenating the value into the query text to get around this makes the query vulnerable to injection.
+Instead, reference the value dynamically, which allows it to remain a parameter.
+
+In the following example, people in a movie database have the labels `Actor` and `Director`.
+The database contains the actors Ann and Ben, and the director Cy.
+An application lists the people with the role chosen by the user, by inserting the role into the query text.
+
+If the user chooses `Actor`, the query is:
+
+[source, cypher]
+----
+MATCH (p:Actor) RETURN p.name
+----
+
+[role="queryresult",options="header,footer",cols="1*<m"]
+|===
+| p.name
+
+| "Ann"
+| "Ben"
+
+1+d|Rows: 2
+|===
+
+A value can contain characters that end the label early and continue the query.
+
+=== Reading data the user should not have access to
+
+If the user enters `Actor) RETURN p.name UNION MATCH (p:Director) RETURN p.name //`, the query becomes:
+
+[source, cypher]
+----
+MATCH (p:Actor) RETURN p.name UNION MATCH (p:Director) RETURN p.name //) RETURN p.name
+----
+
+[role="queryresult",options="header,footer",cols="1*<m"]
+|===
+| p.name
+
+| "Ann"
+| "Ben"
+| "Cy"
+
+1+d|Rows: 3
+|===
+
+The value ends the label, adds a second query that reads a different label, and `//` comments out the remainder.
+
+=== Deleting data
+
+If the user enters `Actor) DETACH DELETE p //`, the query becomes:
+
+[source, cypher]
+----
+MATCH (p:Actor) DETACH DELETE p //) RETURN p.name
+----
+
+The value ends the label, adds a `DETACH DELETE`, and `//` comments out the remainder.
+Every node with the label `Actor` is deleted, and running the first query again returns no rows.
+
+=== Use dynamic labels, types and property keys
+
+Labels, relationship types and property keys can be referenced dynamically, so the value can still be supplied as a parameter.
+The value is looked up as a name and is never parsed as part of the query.
+
+.Query with the label as a parameter
+[source, cypher]
+----
+MATCH (p:$($label)) RETURN p.name
+----
+
+.Parameters
+[source, parameters]
+----
+{
+  "label": "Actor) DETACH DELETE p //"
+}
+----
+
+The query looks for nodes with a label of exactly that name.
+There are none, so nothing is returned and nothing is deleted.
+
+The same applies to relationship types and property keys.
+The following query lists the movies connected to each person by a relationship type chosen by the user, such as `ACTED_IN` or `DIRECTED`:
+
+[source, cypher]
+----
+MATCH (p:Person)-[r:$($type)]->(m:Movie) RETURN p.name, m.title
+----
+
+The following query filters people on a property chosen by the user, such as `birthYear`:
+
+[source, cypher]
+----
+MATCH (p:Person) WHERE p[$key] > 1980 RETURN p.name
+----
+
+For more information, see xref:clauses/match.adoc#dynamic-match[`MATCH` using dynamic node labels and relationship types] and xref:clauses/where.adoc#filter-on-dynamic-properties[`WHERE` -> Filter on dynamic properties].
+
+=== When dynamic references are not available
+
+If a value has to be concatenated into a query, do not take it directly from the input.
+
+Check it against a list of values the application already knows.
+
+.Checking a value against a list of allowed labels
+[source, python]
+----
+allowedLabels = {"Actor", "Director"}
+
+if label not in allowedLabels:
+    raise ValueError("Unsupported label")
+
+query = "MATCH (p:" + label + ") RETURN p.name"
+driver.execute_query(query)
+----
+
+If that is not possible, escape the value so that it cannot end the identifier or string it is placed in.
+In an identifier written in backticks, replace each backtick with two backticks.
+In a `STRING` literal, put a backslash before each quotation mark of the kind used, and double each backslash.
+
+Escaping depends on getting every case right.
+Unicode escape sequences for a quotation mark or backtick are resolved before the query is parsed, so a check for the delimiter character alone can be bypassed.
