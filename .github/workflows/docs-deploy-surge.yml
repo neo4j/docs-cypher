@@ -22,7 +22,7 @@ on:
       - completed
 
 jobs:
-  # [Optional] Restrict automatic dpeloyment to PRs from the upstream repo
+  # [Optional] Restrict automatic deployment to PRs from the upstream repo
   # For fork PRs, requires manual approval via the "preview" environment.
   # For PRs from the main repository this job is skipped and deploy-docs runs immediately.
   # Setup: create a "preview" environment in Settings → Environments with required reviewers.
@@ -50,13 +50,13 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           RUN_ID: ${{ github.event.workflow_run.id }}
-          WORKSPACE: ${{ github.workspace }}
+          ARTIFACT_DIR: ${{ runner.temp }}/artifacts
         with:
           script: |
             var artifacts = await github.rest.actions.listWorkflowRunArtifacts({
                owner: context.repo.owner,
                repo: context.repo.repo,
-               run_id: ${{ env.RUN_ID }},
+               run_id: process.env.RUN_ID,
             });
 
             var matchArtifactDocs = artifacts.data.artifacts.filter((artifact) => {
@@ -69,7 +69,8 @@ jobs:
                archive_format: 'zip',
             });
             var fs = require('fs');
-            fs.writeFileSync('${{ env.WORKSPACE }}/docs.zip', Buffer.from(downloadDocs.data));
+            fs.mkdirSync(process.env.ARTIFACT_DIR + '/docs', { recursive: true });
+            fs.writeFileSync(process.env.ARTIFACT_DIR + '/docs/docs.zip', Buffer.from(downloadDocs.data));
 
             var matchArtifactChangelog = artifacts.data.artifacts.filter((artifact) => {
               return artifact.name == "changelog"
@@ -80,17 +81,37 @@ jobs:
               artifact_id: matchArtifactChangelog.id,
               archive_format: 'zip',
             });
-            fs.writeFileSync('${{ env.WORKSPACE }}/changelog.zip', Buffer.from(downloadChangelog.data));
+            fs.mkdirSync(process.env.ARTIFACT_DIR + '/changelog', { recursive: true });
+            fs.writeFileSync(process.env.ARTIFACT_DIR + '/changelog/changelog.zip', Buffer.from(downloadChangelog.data));
 
       - id: suspicious-path-check
         name: Suspicious paths check
+        shell: bash
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/artifacts/docs
         run: |
+          set -euo pipefail
           cd "$ARTIFACT_DIR"
-          if unzip -l docs.zip | grep -q "\.\./"; then
+          
+          mapfile -t ZIP_ENTRIES < <(zipinfo -1 docs.zip)
+          if [ "${#ZIP_ENTRIES[@]}" -eq 0 ]; then
+            echo "docs.zip is empty"
             exit 1
           fi
+          for entry in "${ZIP_ENTRIES[@]}"; do
+            if [[ "$entry" =~ ^/ ]]; then
+              echo "Blocked absolute path in artifact: $entry"
+              exit 1
+            fi
+            if [[ "$entry" =~ (^|/)\.\.(/|$) ]]; then
+              echo "Blocked path traversal in artifact: $entry"
+              exit 1
+            fi
+            if [[ "$entry" == *\\* ]]; then
+              echo "Blocked Windows-style path separator in artifact: $entry"
+              exit 1
+            fi
+          done
 
       - id: hidden-files-check
         name: Hidden files check
@@ -115,8 +136,11 @@ jobs:
       - id: find-changelog
         name: Get changelog
         run: |
-          root=$(ls -d */index.html | sed -r 's/(.*)\/index\.html/\1/')
-          echo "top-dir=$root" >> $GITHUB_OUTPUT
+          if [ -f "${{ runner.temp }}/artifacts/changelog/changelog.zip" ]; then
+            echo "has-changelog=true" >> $GITHUB_OUTPUT
+          else
+            echo "has-changelog=false" >> $GITHUB_OUTPUT
+          fi
 
       - id: unzip-changelog
         name: Unzip changelog artifact
@@ -126,13 +150,33 @@ jobs:
         run: |
           cd "$ARTIFACT_DIR"
           unzip changelog.zip
-      
+
+      # The changelog file is built from untrusted PR content and its contents
+      # are posted to the PR as a comment. A malicious artifact could make
+      # `changelog` a symlink pointing at an arbitrary file the runner can read,
+      # turning the comment step into an arbitrary-file-read. Reject anything
+      # that isn't a plain regular file before we read it.
+      - id: validate-changelog
+        name: Validate changelog is a regular file
+        if: ${{ steps.find-changelog.outputs.has-changelog == 'true' }}
+        env:
+          CHANGELOG_FILE: ${{ runner.temp }}/artifacts/changelog/changelog
+        run: |
+          if [ -L "$CHANGELOG_FILE" ]; then
+            echo "Security Alert: changelog is a symlink — refusing!"
+            exit 1
+          fi
+          if [ ! -f "$CHANGELOG_FILE" ]; then
+            echo "changelog missing or not a regular file"
+            exit 1
+          fi
+
       - id: get-deploy-id
         name: Get deploy ID
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/artifacts/docs
         run: |
-          deployid=$(<deployid)
+          deployid=$(<"$ARTIFACT_DIR/deployid")
           case "$deployid" in ''|*[!0-9]*) echo "Provided PR number is not an integer"; exit 1 ;; esac
           echo "deploy-id=$deployid" >> "$GITHUB_OUTPUT"
 
@@ -148,7 +192,7 @@ jobs:
       
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
         with:
-          node-version: lts/*
+          node-version: 24.22.1
 
       - id: prepare-deploy-dir
         name: Prepare deploy directory
@@ -169,7 +213,8 @@ jobs:
           SURGE_TOKEN: "${{ secrets.DOCS_SURGE_TOKEN }}"
           DEPLOY_DIR: ${{ runner.temp }}/deploy-docs
         run: |
-          npm install -g surge
+          # install only a surge release that is at least 7 days old
+          npm install -g surge --min-release-age=7
           cd "$DEPLOY_DIR"
           surge . "$DEPLOY_URL" --token "$SURGE_TOKEN"
 
@@ -183,7 +228,7 @@ jobs:
           number: ${{ steps.get-deploy-id.outputs.deploy-id }}
           recreate: true
           header: docs-pr-changes
-          path: changelog
+          path: ${{ runner.temp }}/artifacts/changelog/changelog
           GITHUB_TOKEN: ${{ secrets.DOCS_PR_COMMENT_TOKEN }}
 
       # If there's no changelog, add a generic comment to the PR
