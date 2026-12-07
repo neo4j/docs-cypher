@@ -1,26 +1,16 @@
 name: "Generate PDF"
-run-name: "Generate PDF from ${{ inputs.build-ref || github.ref_name }} for ${{ inputs.publish-env }}"
+run-name: "Generate PDF${{ inputs.docset-path && format(' of {0}', inputs.docset-path) || '' }} from ${{ inputs.build-ref || github.ref_name }} for ${{ inputs.publish-env }}"
 
 permissions:
   contents: read
 
-# Mirrors docs-generate-html.yml's shape (workflow_dispatch with a publish-env input,
-# build -> publish) and its own reusable-workflow reference convention (a
-# pinned neo4j/docs-tools/...@v2 tag, not a relative path - this repo doesn't contain
-# reusable-docs-pdf-build.yml itself). Still simpler than docs-generate-html.yml in one
-# way: there's no docs-verify step (no equivalent check exists yet for a PDF), and
-# build/publish are two plain jobs rather than a reusable-workflow call plus a verify call.
+# Builds and publishes a PDF for the dev or prod environment.
+# Although this workflow has a workflow_dispatch, it should not be run manually. Instead, run the
+# docs-trigger-builds workflow to generate any publishable outputs.
 #
-# The optional build-ref input is the branch to build, for the PDF of a version branch: the
-# trigger dispatches this from the dev or prod branch (the branch docs-publish checks) with the
-# version branch in build-ref. Blank builds the branch this run is on.
-#
-# Do not run this by hand. It has a workflow_dispatch trigger only because the API call that
-# starts it needs one, and it must run as its own run so that its head_branch is the branch
-# being built (which docs-publish checks), so it cannot be a workflow_call either. To build
-# now, run docs-trigger-builds.yml from the branch instead; it works out the environments the
-# same way it does for a push. publish-env is always set by the trigger, so there is nothing
-# to derive from the branch here.
+# build-ref is the branch to build, for the PDF of a version branch. The trigger runs this from
+# the dev or prod branch, which docs-publish checks, and puts the version branch in build-ref.
+# When no value is provided, the branch this workflow runs on is built.
 on:
   workflow_dispatch:
     inputs:
@@ -36,6 +26,16 @@ on:
         type: string
         required: false
         default: ''
+      docset-path:
+        description: "For a repository with several docsets: the folder of the one docset to build a PDF for, for example java-manual. Set by the trigger. Blank for a repository with one docset."
+        type: string
+        required: false
+        default: ''
+      shared-paths:
+        description: "Comma-separated folders the docset depends on, for example common-content. Set by the trigger, and only with docset-path."
+        type: string
+        required: false
+        default: ''
 
 jobs:
 
@@ -46,12 +46,11 @@ jobs:
       build-ref: ${{ inputs.build-ref || github.ref_name }}
       fetch-depth: 0
       publish-env: ${{ inputs.publish-env }}
+      docset-path: ${{ inputs.docset-path }}
+      shared-paths: ${{ inputs.shared-paths }}
 
-  # Hand off to docs-publish (a separate repo) to actually publish this run's "pdf"
-  # artifact - same mechanism docs-generate-html.yml already uses for its "docs"
-  # artifact. docset/version come from docs-build-pdf itself (read back out of the
-  # PDF's own build path - see reusable-docs-pdf-build.yml), since there's no HTML
-  # directory tree here for docs-publish to infer them from the way it does for HTML.
+  # Hand off to docs-publish to publish the PDF. The docset and version
+  # come from docs-build-pdf, which reads them from the build path of the PDF.
   publish-pdf:
     name: Publish PDF
     needs: docs-build-pdf
