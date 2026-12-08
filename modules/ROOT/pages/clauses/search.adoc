@@ -50,10 +50,11 @@ The `top_k` must be of type `INTEGER NOT NULL` and in the interval `0 \<= top_k 
 - The optional `SCORE` subclause makes the `SEARCH` clause return the similarity score for each node or relationship in addition to the node or relationship itself.
 In the result, the column for the similarity scores will be called `score_alias`.
 
-- As of Neo4j 2026.12, the `MATCH` pattern and any `WHERE` subclause of the enclosing `MATCH` or `OPTIONAL MATCH` are applied before the search, so only nodes or relationships that match them are searched.
-In earlier versions, the search was run first, and the pattern and `WHERE` were then applied to its results.
+- As of Neo4j 2026.12, the `MATCH` pattern is applied before the search, so the search only considers what the pattern has matched.
+In earlier versions, the search was run first, and the pattern was then applied to its results.
 
-- The optional `WHERE` subclause is only allowed in vector searches. It applies a filter to the vector index, and is a restricted version of the normal Cypher xref::clauses/where.adoc[`WHERE` clause].
+- The optional `WHERE` subclause inside `SEARCH` is only allowed in vector searches.
+It applies a filter to the vector index, and is a restricted version of the normal Cypher xref::clauses/where.adoc[`WHERE` clause].
 For more information, see xref::clauses/search.adoc#vector-search-filtering-predicates[Predicates for vector search with filters].
 
 - The `SEARCH` clause puts some restrictions on which `pattern` the enclosing `MATCH` or `OPTIONAL MATCH` clause is allowed to have.
@@ -101,11 +102,10 @@ The `top_k` must be of type `INTEGER NOT NULL` and in the interval `0 \<= top_k 
 - The optional `SCORE` subclause makes the `SEARCH` clause return the Lucene relevance score for each node or relationship in addition to the node or relationship itself.
 In the result, the column for the relevance scores will be called `score_alias`.
 
-- As of Neo4j 2026.12, the `MATCH` pattern and any `WHERE` subclause of the enclosing `MATCH` or `OPTIONAL MATCH` are applied before the search, so only nodes or relationships that match them are searched.
-In earlier versions, the search was run first, and the pattern and `WHERE` were then applied to its results.
+- As of Neo4j 2026.12, the `MATCH` pattern is applied before the search, so the search only considers what the pattern has matched.
+In earlier versions, the search was run first, and the pattern was then applied to its results.
 
 - Unlike vector search, full-text search does not support a `WHERE` subclause inside `SEARCH`.
-A `WHERE` subclause attached to the enclosing `MATCH` or `OPTIONAL MATCH` post-filters the full-text search results
 
 - The `SEARCH` clause puts some restrictions on which `pattern` the enclosing `MATCH` or `OPTIONAL MATCH` clause is allowed to have.
 For more information, see xref::clauses/search.adoc#limitations[Limitations of the `SEARCH` clause].
@@ -161,10 +161,8 @@ OPTIONS {
 
 For more information about the creation of vector indexes, see xref::indexes/search-indexes/vector-indexes.adoc#create-vector-index[Create vector indexes].
 
-
-=== Basic vector search
-
-==== Find the most similar nodes
+[[find-most-similar-nodes]]
+=== Find the most similar nodes
 In our example dataset, the movie with the title `Snow White` has the embedding `vector([1, 2, 3], 3, INTEGER)`.
 To find the 4 most similar movies to `Snow White`, you can run several different Cypher queries with the `SEARCH` clause.
 
@@ -308,7 +306,8 @@ The label predicate `:Movie` in the `MATCH` patterns above is not strictly requi
 As the vector index only contains nodes with label `:Movie`, the `SEARCH` clause adds this predicate implicitly.
 ====
 
-==== Find the most similar nodes with score
+[[find-most-similar-nodes-by-score]]
+=== Find the most similar nodes by score
 
 To return the four most similar movies to `Snow White` together with their similarity score, you can include the optional `SCORE` subclause in the `SEARCH` clause.
 
@@ -350,18 +349,19 @@ The movie `Snow White` has a similarity score of `1.0` as its `embedding` proper
 Similarity scores are calculated using the similarity function that was chosen when the vector index was created, the default is cosine similarity.
 For more information on similarity functions, see xref::indexes/search-indexes/vector-indexes.adoc#similarity-functions[Cosine and Euclidean similarity functions].
 
-==== Additional predicates in the MATCH pattern
+[role=label--new-Neo4j-2026.12 label--cypher-25-only]
+[searching-within-match-patterns-vector]
+=== Searching within a MATCH pattern
 
-The pattern in the `MATCH` or `OPTIONAL MATCH` can have label and property predicates on the node or relationship with the binding variable.
+As of Neo4j 2026.12, the `MATCH` pattern acts as a filter that is applied before the search, meaning that the search only considers what the pattern matches.
+This allows for more expressive searches and leveraging performance indexes.
+In earlier versions, the search was run first, and the pattern was then applied to its results.
 
-Before Neo4j 2026.12, the predicates in the `MATCH` pattern were applied after the search.
-From Neo4j 2026.12, the `MATCH` pattern acts as a MATCH-filter.
-A MATCH-filter is a Cypher graph filter that is applied within the index, so the results returned by `SEARCH` are already filtered.
-For example, with the pattern `(movie:Movie&Favorite)`, only movies with the label `Favorite` are searched.
-The filter respects role-based access control (RBAC).
-
-MATCH-filters work best when the `MATCH` is fast to evaluate, for example when it can use a `RANGE` index.
-A `MATCH` that is expensive to evaluate can create a large filter set that is slow to apply.
+Consider the following example.
+In Neo4j 2026.11 and earlier, the label predicate acts as a post-filtering step to the vector search.
+As a result, the `Lion King` is not returned because, while it has the `Favorite` label, it is not returned because it is not among the four most similar nodes to the query vector.
+From Neo4j 2026.12, the label predicate is applied before the search, so the four most similar movies are found among the movies with the `Favorite` label.
+As a result, all three `Favorite` movies are returned, including `Lion King`.
 
 .Finding the most similar movies with an extra label predicate
 ====
@@ -392,47 +392,14 @@ RETURN movie.title AS title
 |===
 ====
 
-[NOTE]
-====
-In Neo4j 2026.11 and earlier, the label predicate acts as a post-filtering step to the vector search.
-The movie node with the title `Lion King` also has the label `Favorite`, but it is then not returned as it is not among the four most similar nodes to the query vector, and only `Frozen` and `Mulan` are returned.
-From Neo4j 2026.12, the label predicate is applied before the search, so only movies with the label `Favorite` are searched.
-All three are returned, including `Lion King`.
-====
-
-.Finding the most similar movies with an extra property predicate
-====
-.Query
-// tag::clauses_search_property_predicate[]
-[source, cypher]
-----
-MATCH (movie:Movie {releaseDate: date('2013-11-10')})
-  SEARCH movie IN (
-    VECTOR INDEX moviePlots
-    FOR vector([1, 2, 3], 3, INTEGER)
-    LIMIT 4
-  )
-RETURN movie.title AS title
-----
-// end::clauses_search_property_predicate[]
-
-.Result
-[role="queryresult",options="header,footer",cols="1*<m"]
-|===
-| title
-
-| "Frozen"
-
-1+|Rows: 1
-|===
-====
-
 [[vector-search-filtering]]
 === Vector search with filters
-A `MATCH` or `OPTIONAL MATCH` clause can have both a `WHERE` subclause and `SEARCH` subclause.
-Regardless of their order, the `WHERE` clause will act as a post-filtering step to the vector search, further filtering down the results.
 
-Either of the queries below find the four most similar movies to `Snow White` and then filter down the result to only movies which were released after 1990.
+The `WHERE` subclause of a `MATCH` or `OPTIONAL MATCH` clause can come before or after the `SEARCH` clause.
+As of Neo4j 2026.12, the `MATCH`, including its `WHERE` subclause, acts as a filter that is applied before the search, whether `WHERE` comes before or after `SEARCH`.
+In Neo4j 2026.11 and earlier, the `WHERE` subclause was a post-filtering step that filtered down the results of the vector search.
+
+Either of the queries below find the four most similar movies to `Snow White` among the movies released after 1990.
 
 .The order of WHERE and SEARCH does not affect the result
 ====
@@ -480,8 +447,7 @@ RETURN movie.title AS title, movie.releaseDate.year AS year
 |===
 ====
 
-Often, it is preferable to do the filtering _while_ performing the vector search, so called in-index filtering, instead of as a post-filtering step.
-This can be achieved with _vector search with filters_, where the `WHERE` is a subclause to the `SEARCH` clause instead of a subclause to the enclosing `MATCH` or `OPTIONAL MATCH` clause.
+A `WHERE` can also be placed inside the `SEARCH` clause.
 
 To find the four most similar movies to `Snow White` which were released after 1990 with a vector search with filters, use the following query.
 
@@ -519,48 +485,14 @@ RETURN movie.title AS title, movie.releaseDate.year AS year
 [NOTE]
 ====
 When using vector search with filters, the vector search continues until it has found the requested number of result that also fulfills the other predicates.
-By contrast, using a normal `WHERE` clause in the `MATCH` can lead to significantly fewer results.
-Because of this, you might want to set a higher `LIMIT` in the `SEARCH` clause and complement it with a lower `LIMIT` in the `RETURN`.
+Prior to Neo4j 2026.12, using a `WHERE` clause in the enclosing `MATCH` could lead to significantly fewer results.
+Because of this, in those versions you might want to set a higher `LIMIT` in the `SEARCH` clause and complement it with a lower `LIMIT` in the `RETURN`.
 This approach is called over-fetching.
 ====
 
-==== Combining vector search with filters and post-filtering
-
-Vector search with filters and a normal `WHERE` clause can be combined.
-The following query finds the four most similar movies to `Snow White` which were released after 1990, and then does post-filtering to discard any result with a rating worse than 7.5.
-
-.Vector search with filter and `WHERE` clause
-====
-.Query
-// tag::clauses_search_filtering_where[]
-[source, cypher]
-----
-MATCH (movie:Movie)
-  SEARCH movie IN (
-    VECTOR INDEX moviePlots
-    FOR vector([1, 2, 3], 3, INTEGER)
-    WHERE movie.releaseDate > date('1990')
-    LIMIT 4
-  )
-  WHERE movie.rating > 7.5
-RETURN movie.title AS title, movie.releaseDate.year AS year, movie.rating AS rating
-----
-// end::clauses_search_filtering_where[]
-
-.Result
-[role="queryresult",options="header,footer",cols="3*<m"]
-|===
-| title | year | rating
-
-| "Mulan"      | 1998 | 7.7
-| "Lion King"  | 1994 | 8.5
-
-3+|Rows: 2
-|===
-====
 
 [[vector-search-filtering-predicates]]
-==== Predicates for vector search with filters
+=== Predicates for vector search with filters
 
 When used within `SEARCH`, xref:clauses/where.adoc[`WHERE`] supports the following predicates:
 
@@ -739,9 +671,8 @@ RETURN movie.title AS title, movie.rating AS rating
 
 For further limitations on the `WHERE` predicate, see xref::clauses/search.adoc#limitations-where[Limitations of the `WHERE` predicate].
 
+[[more-information]]
 === More on vector search
-
-==== Using a query vector with different dimensions
 
 If the query vector has a different dimension than the configured dimension of the vector index, the query will fail.
 
@@ -773,7 +704,6 @@ However, if there are no vectors in the index of the same dimension as the query
 For this reason, it is recommended to configure `vector.dimensions` when xref::indexes/syntax.adoc#create-vector-index[creating vector indexes].
 ====
 
-==== Using a query vector which evaluates to null
 If the query vector evaluates to `null`, for example because it refers to a non-existing property, a `SEARCH` clause inside a `MATCH` returns no results.
 
 .A query vector which evaluates to null
@@ -828,8 +758,6 @@ RETURN movie.title AS title
 1+|Rows: 1
 |===
 ====
-
-==== Using a binding variable which is not from the enclosing clause
 
 The binding variable in a `SEARCH` clause must be a node or relationship variable from the pattern of the enclosing `MATCH` or `OPTIONAL MATCH` clause.
 Trying to refer to a variable from an earlier clause in the query or introducing a new variable will cause the query to fail.
@@ -887,7 +815,6 @@ link:https://neo4j.com/docs/status-codes/current/errors/gql-errors/42001/[42001]
 [role=label--new-Neo4j-2026.09 label--cypher-25-only]
 [[full-text-search]]
 == Full-text search
-
 
 The following graph is used for the examples below:
 
@@ -1009,36 +936,6 @@ RETURN type(relationship), relationship.message, score
 3+d|Rows: 1
 |===
 
-The `MATCH` pattern can contain more than the node being searched.
-In the following example, the pattern limits the search to employees that a manager has reviewed.
-
-.Finding employees named "nils" that a manager has reviewed
-====
-.Query
-[source, cypher]
-----
-MATCH (:Manager)-[:REVIEWED]->(node:Employee)
-  SEARCH node IN (
-    FULLTEXT INDEX namesAndTeams
-    FOR "nils"
-    LIMIT 5
-  )
-RETURN node.name AS name
-----
-
-.Result
-[role="queryresult",options="header,footer",cols="1*<m"]
-|===
-| name
-
-| "Nils-Erik Karlsson"
-
-1+d|Rows: 1
-|===
-====
-
-`Nils Johansson` also matches "nils", but is not returned because no manager has reviewed them.
-
 To search for a sequence of terms as a phrase, enclose the phrase in double quotation marks.
 This matches the terms in order; it does not require the entire indexed property to equal the query string.
 
@@ -1119,6 +1016,44 @@ RETURN node.name, node.team, score
 3+d|Rows: 2
 
 |===
+
+[role=label--new-Neo4j-2026.12 label--cypher-25-only]
+[searching-within-match-patterns-fulltext]
+=== Searching within a MATCH pattern
+
+As of Neo4j 2026.12, the `MATCH` pattern acts as a filter that is applied before the search, meaning that the search only considers what the pattern matches.
+This allows for more expressive searches and leveraging performance indexes.
+In earlier versions, the search was run first, and the pattern was then applied to its results.
+
+Consider the following example.
+In Neo4j 2026.11 and earlier, the search is run first and finds both `Nils-Erik Karlsson` and `Nils Johansson`.
+The pattern is then applied to those results, which removes `Nils Johansson` because no manager has reviewed them.
+From Neo4j 2026.12, the pattern is applied before the search, so only employees that a manager has reviewed are searched. `Nils Johansson` is accordingly not considered.
+
+.Finding employees named "nils" that a manager has reviewed
+====
+.Query
+[source, cypher]
+----
+MATCH (:Manager)-[:REVIEWED]->(node:Employee)
+  SEARCH node IN (
+    FULLTEXT INDEX namesAndTeams
+    FOR "nils"
+    LIMIT 5
+  )
+RETURN node.name AS name
+----
+
+.Result
+[role="queryresult",options="header,footer",cols="1*<m"]
+|===
+| name
+
+| "Nils-Erik Karlsson"
+
+1+d|Rows: 1
+|===
+====
 
 [[string-list-properties]]
 ==== Lists of `STRING` values
