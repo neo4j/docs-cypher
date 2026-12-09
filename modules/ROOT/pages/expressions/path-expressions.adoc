@@ -1,0 +1,168 @@
+= Path expressions
+:description: Information about Cypher's path expressions.
+:table-caption!:
+
+A `PATH` value is an alternating sequence of nodes and relationships, beginning and ending with a node.
+Cypher can produce `PATH` values by matching graph patterns, construct them explicitly from existing nodes and relationships, or concatenate two paths into one.
+
+[[path-construction-example-graph]]
+== Example graph
+
+The following graph is used for the examples below:
+
+[source, cypher, role=test-setup]
+----
+CREATE (alice:Person {name: 'Alice'})-[:LIVES_IN]->(malmo:City {name: 'Malmo'}),
+       (malmo)-[:IS_IN]->(sweden:Country {name: 'Sweden'})
+----
+
+[[paths-from-graph-patterns]]
+== Paths from graph patterns
+
+The most common way to produce a `PATH` value is to match a graph pattern and bind the matched path to a variable.
+Assign the variable to the pattern with the `=` operator:
+
+.Match a path
+[source, cypher]
+----
+MATCH p = (a:Person {name: 'Alice'})-[r:LIVES_IN]->(c:City)
+RETURN p
+----
+
+.Result
+[role="queryresult",options="header,footer",cols="1*<m"]
+|===
+| p
+
+| (:Person {name: "Alice"})-[:LIVES_IN]->(:City {name: "Malmo"})
+
+1+d|Rows: 1
+|===
+
+For more information about matching paths with graph patterns, see xref:patterns/index.adoc[Patterns].
+
+[role=label--new-Neo4j-2026.12 label--cypher-25-only]
+[[path-construction]]
+== Path value construction
+
+The path value constructor builds a `PATH` value from a comma-separated list of node and relationship values.
+
+.Template
+[source, syntax]
+----
+PATH [ <value expression>, <value expression> ... ]
+----
+
+The following rules apply:
+
+* Every element must evaluate to a `NODE` or a `RELATIONSHIP` value.
+* The elements must alternate between nodes and relationships, starting and ending with a node.
+* A path must contain at least three elements (a node, a relationship, and a node).
+
+If an element evaluates to a value that is neither a node nor a relationship, the query fails with a type mismatch.
+If an element is `null`, or if the supplied nodes and relationships do not form a valid path, the query fails with `data exception - malformed path` (`22G0Z`).
+
+[NOTE]
+====
+Unlike GQL, Cypher does not accept a single node as a path.
+A path must contain three elements (a node, a relationship, and a node).
+====
+
+.Construct a path
+[source, cypher]
+----
+MATCH (a:Person {name: 'Alice'})-[r:LIVES_IN]->(c:City)
+RETURN PATH [a, r, c] AS path
+----
+
+.Result
+[role="queryresult",options="header,footer",cols="1*<m"]
+|===
+| path
+
+| (:Person {name: "Alice"})-[:LIVES_IN]->(:City {name: "Malmo"})
+
+1+d|Rows: 1
+|===
+
+A path can be constructed from three or more elements, as long as nodes and relationships alternate and the path starts and ends with a node.
+
+.Construct a longer path
+[source, cypher]
+----
+MATCH (a:Person {name: 'Alice'})-[r1:LIVES_IN]->(c:City)-[r2:IS_IN]->(co:Country)
+RETURN PATH [a, r1, c, r2, co] AS path
+----
+
+.Result
+[role="queryresult",options="header,footer",cols="1*<m"]
+|===
+| path
+
+| (:Person {name: "Alice"})-[:LIVES_IN]->(:City {name: "Malmo"})-[:IS_IN]->(:Country {name: "Sweden"})
+
+1+d|Rows: 1
+|===
+
+[role=label--new-Neo4j-2026.12 label--cypher-25-only]
+[[path-concatenation]]
+== Path concatenation
+
+Two `PATH` values can be concatenated into a single `PATH` value with the `||` operator.
+The last node of the left path must be the same node as the first node of the right path.
+
+Unlike `STRING` and `LIST` values, `PATH` values cannot be concatenated with the `+` operator.
+
+.Concatenate two paths
+[source, cypher]
+----
+MATCH p1 = (a:Person {name: 'Alice'})-[:LIVES_IN]->(c:City)
+MATCH p2 = (c)-[:IS_IN]->(co:Country)
+RETURN p1 || p2 AS joinedPath
+----
+
+.Result
+[role="queryresult",options="header,footer",cols="1*<m"]
+|===
+| joinedPath
+
+| (:Person {name: "Alice"})-[:LIVES_IN]->(:City {name: "Malmo"})-[:IS_IN]->(:Country {name: "Sweden"})
+
+1+d|Rows: 1
+|===
+
+The operator can be chained to concatenate more than two paths.
+A single-node path acts as the identity, so concatenating it with another path returns that other path unchanged.
+Concatenating two single-node paths returns the node when both are the same node.
+
+* If either operand is `null`, the result is `null`.
+* If the last node of the left path and the first node of the right path are not the same node, the query fails with `data exception - malformed path` (`22G0Z`).
+* If an operand is neither a `PATH` nor `null`, the query fails with a type mismatch.
+
+[[path-functions]]
+== Functions on paths
+
+The following functions operate on `PATH` values, and can be used in combination with the `PATH` value constructor:
+
+* xref:functions/scalar.adoc#functions-cardinality[`cardinality()`]
+* xref:functions/scalar.adoc#functions-length[`length()`] (and its alias xref:functions/scalar.adoc#functions-path-length[`path_length()`])
+* xref:functions/list.adoc#functions-nodes[`nodes()`]
+* xref:functions/list.adoc#functions-relationships[`relationships()`]
+
+[source, cypher]
+----
+MATCH p = (a:Person {name: 'Alice'})-[:LIVES_IN]->(c:City)
+RETURN [n IN nodes(p) | n.name] AS nodeNames,
+       [r IN relationships(p) | type(r)] AS relationshipTypes,
+       length(p) AS length
+----
+
+.Result
+[role="queryresult",options="header,footer",cols="3*<m"]
+|===
+| nodeNames | relationshipTypes | length
+
+| ["Alice", "Malmo"] | ["LIVES_IN"] | 1
+
+3+d|Rows: 1
+|===
