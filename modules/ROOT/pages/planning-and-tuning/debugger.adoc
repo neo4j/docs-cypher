@@ -63,14 +63,16 @@ RETURN p.name AS name, count(f) AS friends
 By default, an attached query pauses before its first row.
 The client then controls it from other connections, with procedures such as `debug.query.step()` and `debug.query.continue()`.
 Breakpoints are set on operators, identified by the operator ids in the xref:planning-and-tuning/execution-plans.adoc[execution plan] of the query, which `EXPLAIN` shows.
-A conditional breakpoint breaks on the rows where a Cypher boolean expression is true.
-The expression can read the variables at the operator, the properties cached there, and parameters.
+A conditional breakpoint, set with `debug.query.setConditionalBreakpoint()`, breaks only on the rows where a predicate is true.
+A predicate is a Cypher boolean expression over the row of an operator, for example `age IS NULL OR age <= $min`.
+It can read the variables at the operator, the properties cached there, and parameters, but it cannot read the database.
 
 The client follows the debugged queries through two kinds of streams:
 
 * The session event stream, `debug.event.stream()`, reports events such as a query attaching to the session, with its query id, or a breakpoint being hit.
 * The data stream of a query, `debug.query.stream()`, streams the intermediate rows of the operators of the query.
-A stream filter selects operators, row ranges, and variables, and can filter the rows with conditions.
+A stream filter selects operators, row ranges, and variables.
+It can also give an operator a predicate, as for conditional breakpoints, so that only the rows where the predicate is true are streamed.
 
 The debugged query and each stream hold their connection until they end.
 A client therefore uses several connections: one for the debugged query, one for each stream, and one for the other procedure calls.
@@ -205,7 +207,7 @@ RETURN operator.id AS id, operator.name AS name, operator.details AS details
 Operator ids depend on the plan, which can differ from the one shown here.
 
 The `Filter` operator with id `2` reads the rows that the `Projection` operator with id `3` produces.
-To see the rows that the filter drops, trace operator `3` with a condition:
+To see the rows that the filter drops, trace operator `3` with a predicate in the `where` key:
 
 .Query
 [source, cypher]
@@ -241,7 +243,7 @@ RETURN event
 |===
 
 The trace shows why Alice has only one friend in the result and Carol is missing: one of Alice's friends is 25 years old, and Dave, a friend of both, has no age.
-The condition is evaluated with the parameters in the `params` key of the filter, not with the parameters of the traced query.
+The predicate is evaluated with the parameters in the `params` key of the filter, not with the parameters of the traced query.
 
 `debug.trace()` has the following limitations:
 
