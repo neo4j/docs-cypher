@@ -349,13 +349,27 @@ However, queries that start with anchoring a specific node may benefit from bein
 * The anchored starting node is a densely connected node or super node.
 * The query proceeds to expand from the anchored node to a large section of the graph.
 
+As of Neo4j 2026.12, the parallel runtime can also be used for writes within a xref:subqueries/subqueries-in-transactions.adoc[`CALL {...} IN [CONCURRENT\] TRANSACTIONS`] subquery.
+This is useful for analytical queries that read across a large part of the graph, compute or aggregate a value, and write it back, for example as a property.
+The read is the demanding part and benefits from running in parallel, while the write only stores the computed results.
+It is most suitable when the writes do not need to be consistent as a single transaction.
+
+How the writes are executed depends on the form of the subquery:
+
+* With `CALL {...} IN TRANSACTIONS`, the read part of the outer query runs in parallel, and the batches are written one after another, in order.
+* With `CALL {...} IN CONCURRENT TRANSACTIONS`, the batches can also be written in parallel.
+This comes with the usual caveats of xref:subqueries/subqueries-in-transactions.adoc#concurrent-transactions[concurrent transactions]: the order in which batches are committed is undefined, and transactions may deadlock.
+Use xref:subqueries/subqueries-in-transactions.adoc#disjoint-by[`DISJOINT BY`] to prevent deadlocks.
+
 There is, therefore, no fixed rule as to when a query should be run with the parallel runtime, but these guidelines provide some useful information about the scenarios when users would very likely benefit from trying to use it.
 
 .When not to use the parallel runtime
 
 Unlike the pipelined runtime, which was designed as the most efficient method for most queries to be planned, the use cases for the parallel runtime are more specific, and there are situations where it is not possible or beneficial to use it.
-Most notably, the parallel runtime *only supports read queries*.
-It also does not support procedures functions that are not considered thread-safe (i.e. not safe to run from multiple threads).
+
+As of Neo4j 2026.12, the parallel runtime supports writes, but only inside a xref:subqueries/subqueries-in-transactions.adoc[`CALL {...} IN [CONCURRENT\] TRANSACTIONS`] subquery.
+In earlier versions, it supports read queries only.
+It also does not support procedures or functions that are not considered thread-safe (i.e. not safe to run from multiple threads).
 
 Moreover, not all queries will run faster by using the parallel runtime.
 For example, a *graph-local* query that starts with anchoring a node and proceeds to only match a small portion of the graph will probably not run any faster on the parallel runtime (it may even run slower when executed with the parallel runtime, because of its scheduling and the additional book-keeping required for executing a query on multiple threads).
@@ -367,14 +381,14 @@ This is because the parallel runtime is unable to take advantage of property ind
 Finally, though individual queries may run faster when running the parallel runtime, the overall throughput of the database may decrease as a result of running many concurrent queries.
 
 The parallel runtime is accordingly not suitable for transactional processing queries with high throughput workloads.
-It is, however, ideal for analytical use cases where the database runs relatively few, but demanding read queries.
+It is, however, ideal for analytical use cases where the database runs relatively few, but demanding queries.
 
 [[runtimes-parallel-runtime-overview]]
 ==== Overview
 
 In general, the parallel runtime should be considered if the following conditions are met:
 
-* Graph-global read-queries are constructed to target a large section of a graph.
+* Graph-global queries are constructed to target a large section of a graph.
 * The speed of queries is important.
 * The server has many CPUs and enough memory.
 * There is a low concurrency workload on the database.
@@ -393,7 +407,7 @@ The below table summarizes the most important distinctions between the three dif
 | *Physical operator consumption* | Row-by-row | Batched | Batched  
 | *Processor threads* | Single-threaded | Single-threaded | Multi-threaded
 | *Runtime type* | Interpreted | Compiled or interpreted | Compiled or interpreted
-| *Supported query type* | Read and write | Read and write | Read only
+| *Supported query type* | Read and write | Read and write | Read and, as of 2026.12, write inside `CALL {...} IN [CONCURRENT\] TRANSACTIONS`
 
 |===
 
