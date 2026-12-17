@@ -18,30 +18,48 @@ Neo4j has not yet released an official debugging tool.
 == Enabling the Cypher Debugger
 
 The Cypher Debugger is disabled by default.
-It is enabled on each server with the dynamic setting link:{neo4j-docs-base-uri}/operations-manual/current/configuration/configuration-settings/#config_server.cypher.debugger.enabled[`server.cypher.debugger.enabled`], for example:
+It is enabled on each server with the dynamic setting link:{neo4j-docs-base-uri}/operations-manual/current/configuration/configuration-settings/#config_server.cypher.debugger.enabled[`server.cypher.debugger.enabled`]:
 
 [source, cypher]
 ----
 CALL dbms.setConfigValue('server.cypher.debugger.enabled', 'true')
 ----
 
-When the Cypher Debugger is enabled, its procedures in the `+debug.*+` namespace become available.
+When the Cypher Debugger is enabled, its link:{neo4j-docs-base-uri}/operations-manual/current/procedures/built-in-procedures/#cypher-debugger-procedures[procedures in the `+debug.*+` namespace] become available.
 Disabling it closes all open debug sessions.
 
-The intermediate rows that the Cypher Debugger sends to clients are buffered in its own memory pool, which is limited to 10% of the maximum heap size by default.
+The intermediate rows that the data streams and `debug.trace()` send to a client are queued in a dedicated memory pool, the `Cypher Debugger` pool, until the client reads them.
+By default, the pool is limited to 10% of the maximum heap size.
+If the next row of a data stream does not fit in the pool, the stream ends with an error, while the debugged query continues.
 No memory is used unless a query is debugged.
 For more information, see link:{neo4j-docs-base-uri}/operations-manual/current/performance/memory-configuration/#memory-configuration-cypher-debugger[Operations Manual -> Memory configuration].
 
+[NOTE]
+====
 In Enterprise Edition, the `+debug.*+` procedures, except `debug.help()`, require the `DEBUG` privilege, which is included in `ALL DBMS PRIVILEGES`.
 For more information, see link:{neo4j-docs-base-uri}/operations-manual/current/authentication-authorization/dbms-administration/dbms-debug-privileges/[Operations Manual -> DBMS `DEBUG` privileges].
+====
 
 [[debugger-sessions]]
 == Debug sessions
 
-Queries are debugged in a debug session, which a client starts with `debug.startSession()`.
-A query attaches to the session when it is run with the query option `debugSession=attach`, and with the session id in the parameter map `cypher.debug`:
+Queries are debugged in a debug session.
+A client starts a session with link:{neo4j-docs-base-uri}/operations-manual/current/procedures/built-in-procedures/#procedure_debug_startSession[`debug.startSession()`], which returns the id of the session:
 
-.Query
+.Retrieve the session id of a debug session
+[source, cypher]
+----
+CALL debug.startSession()
+YIELD sessionId
+RETURN sessionId
+----
+
+The procedure takes an optional configuration map, for example to set whether attached queries pause before their first row, and how long the session may be idle.
+For the configuration keys, see the link:{neo4j-docs-base-uri}/operations-manual/current/procedures/built-in-procedures/#procedure_debug_startSession[Operations Manual -> `debug.startSession()`].
+
+A query attaches to the session when it is run with the xref:planning-and-tuning/query-tuning.adoc#cypher-debug-session[query option] `debugSession=attach`, and with the session id in the `sessionId` key of the parameter map `cypher.debug`:
+
+.Attach a query to a debug session
 [source, cypher]
 ----
 CYPHER debugSession=attach
@@ -60,16 +78,20 @@ RETURN p.name AS name, count(f) AS friends
 ----
 
 By default, an attached query pauses before its first row.
-The client then controls it from other connections, with procedures such as `debug.query.step()` and `debug.query.continue()`.
+
+The client controls the paused query with procedures such as link:{neo4j-docs-base-uri}/operations-manual/current/procedures/built-in-procedures/#procedure_debug_query_step[`debug.query.step()`] and link:{neo4j-docs-base-uri}/operations-manual/current/procedures/built-in-procedures/#procedure_debug_query_continue[`debug.query.continue()`], on a separate connection, because the query holds its own connection until it ends.
+
 Breakpoints are set on operators, identified by the operator ids in the xref:planning-and-tuning/execution-plans.adoc[execution plan] of the query, which `EXPLAIN` shows.
-A conditional breakpoint, set with `debug.query.setConditionalBreakpoint()`, breaks only on the rows where a xref:expressions/predicates/index.adoc[predicate] is `true`, for example `age IS NULL OR age <= $min`.
+A breakpoint set with link:{neo4j-docs-base-uri}/operations-manual/current/procedures/built-in-procedures/#procedure_debug_query_setBreakpoint[`debug.query.setBreakpoint()`] breaks on every row of the operator.
+A conditional breakpoint, set with link:{neo4j-docs-base-uri}/operations-manual/current/procedures/built-in-procedures/#procedure_debug_query_setConditionalBreakpoint[`debug.query.setConditionalBreakpoint()`], breaks only on the rows where a xref:expressions/predicates/index.adoc[predicate] is `true`, for example `age IS NULL OR age \<= $minAge`.
 The predicate is evaluated on the row of the operator.
-It can read the variables at the operator, the properties cached there, and parameters, but it cannot read the database.
+It can read the variables at the operator, the properties cached there, the row number, and the parameters passed in the `params` argument, but it cannot read the database.
+For an example, see xref:planning-and-tuning/debugger.adoc#debugger-trace[Tracing a query].
 
 The client follows the debugged queries through two kinds of streams:
 
-* The session event stream, `debug.event.stream()`, reports events such as a query attaching to the session, with its query id, or a breakpoint being hit.
-* The data stream of a query, `debug.query.stream()`, streams the intermediate rows of the operators of the query.
+* The session event stream, link:{neo4j-docs-base-uri}/operations-manual/current/procedures/built-in-procedures/#procedure_debug_event_stream[`debug.event.stream()`], reports events such as a query attaching to the session, with its query id, or a breakpoint being hit.
+* The data stream of a query, link:{neo4j-docs-base-uri}/operations-manual/current/procedures/built-in-procedures/#procedure_debug_query_stream[`debug.query.stream()`], streams the intermediate rows of the operators of the query.
 A stream filter selects operators, row ranges, and variables.
 It can also give an operator a predicate, as for conditional breakpoints, so that only the rows where the predicate is true are streamed.
 
@@ -79,20 +101,16 @@ A client therefore uses several connections: one for the debugged query, one for
 The user who starts a session is its `Owner`, and can give other users a role in the session.
 For example, one user can run the queries that attach to a session while another user debugs them.
 
-The Cypher Debugger has the following limitations:
-
-* Only queries on the xref:planning-and-tuning/runtimes/concepts.adoc#runtimes-slotted-runtime[slotted] and xref:planning-and-tuning/runtimes/concepts.adoc#runtimes-pipelined-runtime[pipelined] runtimes can be debugged.
-* Debug sessions are local to the server where they are started.
-Run the debugged query and the procedure calls of a session on that server, over a direct connection, for example with the `bolt://` URI scheme.
-
 [[debugger-help]]
 == Exploring the procedure API
 
-The procedure `debug.help()` returns a guide to the procedure API of the Cypher Debugger, one row per section.
-`debug.help(topic)` returns the section of one topic.
-It requires no privilege.
+The procedure link:{neo4j-docs-base-uri}/operations-manual/current/procedures/built-in-procedures/#procedure_debug_help[`debug.help()`] returns a guide to the procedure API of the Cypher Debugger, one row per section.
+Each section is identified by a topic, which is a short name such as `breakpoints`.
+Run the procedure without an argument to list the topics.
+To return only one section, pass its topic as the argument, for example `debug.help('breakpoints')`.
+`debug.help()` does not require a privilege.
 
-.Query
+.List the help topics
 [source, cypher]
 ----
 CALL debug.help()
@@ -128,8 +146,8 @@ For a reference of all `+debug.*+` procedures, see link:{neo4j-docs-base-uri}/op
 [[debugger-trace]]
 == Tracing a query
 
-The procedure `debug.trace()` runs a read query with the Cypher Debugger attached, and returns the intermediate rows that a stream filter selects.
-It needs no debug session, no event stream, and no second connection, so it can be used from any client that runs Cypher queries.
+The procedure link:{neo4j-docs-base-uri}/operations-manual/current/procedures/built-in-procedures/#procedure_debug_trace[`debug.trace()`] runs a read query with the Cypher Debugger attached, and returns the intermediate rows that a stream filter selects.
+It needs no debug session and no separate connection, so it can be used from any client that runs Cypher queries.
 
 [source, syntax]
 ----
@@ -147,7 +165,7 @@ The filter `{limit: 0}` returns the `Plan` event and an `EndOfStream` event, wit
 
 The examples in this section use the following graph:
 
-[source, cypher]
+[source, cypher, role=test-setup]
 ----
 CREATE (alice:Person {name: 'Alice', age: 38}),
        (bob:Person {name: 'Bob', age: 25}),
@@ -162,27 +180,24 @@ CREATE (alice:Person {name: 'Alice', age: 38}),
        (carol)-[:KNOWS]->(dave)
 ----
 
-For each person, the following query counts the friends who are older than `$min`:
-
+.Count the friends of each person who are older than `$minAge`
 [source, cypher]
 ----
 MATCH (p:Person)-[:KNOWS]->(f:Person)
 WITH p.name AS name, f.age AS age
-WHERE age > $min
+WHERE age > $minAge
 RETURN name, count(*) AS friends
 ----
 
-To find the operator ids of the query, trace it with the filter `{limit: 0}`:
-
-.Query
+.Find the operator ids of the query
 [source, cypher]
 ----
 CALL debug.trace(
   'MATCH (p:Person)-[:KNOWS]->(f:Person)
    WITH p.name AS name, f.age AS age
-   WHERE age > $min
+   WHERE age > $minAge
    RETURN name, count(*) AS friends',
-  {min: 30},
+  {minAge: 30},
   {limit: 0})
 YIELD event
 UNWIND event.operators AS operator
@@ -196,31 +211,34 @@ RETURN operator.id AS id, operator.name AS name, operator.details AS details
 
 | 0 | "ProduceResults" | "name, friends"
 | 1 | "EagerAggregation" | "name, count(*) AS friends"
-| 2 | "Filter" | "age > $min"
+| 2 | "Filter" | "age > $minAge"
 | 3 | "Projection" | "p.name AS name, f.age AS age"
 | 4 | "Filter" | "(p:Person AND f:Person)"
 | 5 | "DirectedRelationshipTypeScan" | "(p)-[:KNOWS]->(f)"
 3+d|Rows: 6
 |===
 
+The filter `{limit: 0}` is used because the `limit` is the maximum number of `RowData` events that the trace returns, and a trace stops the query when it reaches its limit.
+With a limit of `0`, the trace stops the query before its first row, and returns only the `Plan` event.
+
 Operator ids depend on the plan, which can differ from the one shown here.
 
 The `Filter` operator with id `2` reads the rows that the `Projection` operator with id `3` produces.
 To see the rows that the filter drops, trace operator `3` with a predicate in the `where` key:
 
-.Query
+.Trace the rows that the filter drops
 [source, cypher]
 ----
 CALL debug.trace(
   'MATCH (p:Person)-[:KNOWS]->(f:Person)
    WITH p.name AS name, f.age AS age
-   WHERE age > $min
+   WHERE age > $minAge
    RETURN name, count(*) AS friends',
-  {min: 30},
+  {minAge: 30},
   {
-    operators: [{id: 3, where: 'age IS NULL OR age <= $min'}],
+    operators: [{id: 3, where: 'age IS NULL OR age <= $minAge'}],
     variables: ['name', 'age'],
-    params: {min: 30}
+    params: {minAge: 30}
   },
   {plan: false, resultRows: 10})
 YIELD event
@@ -241,7 +259,11 @@ RETURN event
 1+d|Rows: 6
 |===
 
-The trace shows why Alice has only one friend in the result and Carol is missing: one of Alice's friends is 25 years old, and Dave, a friend of both, has no age.
+The trace shows why `Alice` has only one friend in the result and `Carol` has none.
+`Alice`'s friend `Bob` is 25, which is not older than `$minAge`.
+`Dave`, who is a friend of both `Alice` and `Carol`, has no age, so the comparison with `$minAge` is not true for him.
+The filter therefore removes all three rows.
+
 The predicate is evaluated with the parameters in the `params` key of the filter, not with the parameters of the traced query.
 
 `debug.trace()` has the following limitations:
@@ -252,3 +274,12 @@ For more information, see link:{neo4j-docs-base-uri}/operations-manual/current/a
 * The trace returns at most 100 `RowData` events by default.
 The `limit` key of the filter changes this.
 When a trace reaches its limit, it stops the query, and the `EndOfStream` event has the `stopReason` `limit`.
+
+[[limitations]]
+== Limitations 
+
+The Cypher Debugger has the following limitations:
+
+* Only queries on the xref:planning-and-tuning/runtimes/concepts.adoc#runtimes-slotted-runtime[slotted] and xref:planning-and-tuning/runtimes/concepts.adoc#runtimes-pipelined-runtime[pipelined] runtimes can be debugged.
+* Debug sessions are local to the server where they are started.
+Run the debugged query and the procedure calls of a session on that server, over a direct connection, for example with the `bolt://` URI scheme.
