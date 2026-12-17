@@ -1,17 +1,21 @@
 [[query-functions-security]]
 = Security functions
-:description: Security functions are used to evaluate user attributes when defining attribute-based access control (ABAC) auth rules.
+:description: Security functions evaluate user attributes in attribute-based access control (ABAC) auth rules and property-based access control (PBAC) property rules.
 :test-skip: true
 :page-role: cypher-25-only
 :table-caption!:
 
 Security functions are used to evaluate user attributes in the condition of an link:{neo4j-docs-base-uri}/operations-manual/current/authentication-authorization/attribute-based-access-control/[attribute-based access control (ABAC)] auth rule.
+A subset of these functions can also be used in link:{neo4j-docs-base-uri}/operations-manual/current/authentication-authorization/property-based-access-control/[property-based access control (PBAC)] property rules.
 
 [IMPORTANT]
 ====
 The functions on this page cannot be called directly in queries.
 They can only be used in the condition of a `CREATE AUTH RULE` or `ALTER AUTH RULE` command.
 For more information about defining auth rules and more extensive examples, see link:{neo4j-docs-base-uri}/operations-manual/current/authentication-authorization/attribute-based-access-control/[Operations Manual -> Attribute-based access control].
+
+The user tags functions (<<functions-security-native-user-tags, `abac.native.user_tags()`>> and <<functions-security-plugin-user-tags, `abac.plugin.user_tags()`>>) can also be used in certain property-based `GRANT` commands.
+For more information about defining property rules, see link:{neo4j-docs-base-uri}/operations-manual/current/authentication-authorization/property-based-access-control/[Operations Manual -> Property-based access control].
 ====
 
 [role=label--new-Neo4j-2026.06 label--cypher-25-only]
@@ -31,7 +35,9 @@ For more information about defining auth rules and more extensive examples, see 
 Prior to Neo4j 2026.10 it could only be used in the condition of a `CREATE AUTH RULE` or `ALTER AUTH RULE` command.
 | As of Neo4j 2026.10, `abac.native.user_tags()` can also be used in an `IN` predicate of the `WHERE` clause of a property-based privilege `GRANT` command, in addition to its existing use in auth rule conditions.
 This allows a single privilege to grant different users different data access based on their tags, as long as the native provider is configured for ABAC.
-For more information, see the link:{neo4j-docs-base-uri}/operations-manual/current/authentication-authorization/property-based-access-control/#grant-privilege-using-native-user-tags[Operations Manual ->  Grant a property-based privilege using native user tags].
+For more information, see the link:{neo4j-docs-base-uri}/operations-manual/current/authentication-authorization/property-based-access-control/#grant-privilege-using-user-tags[Operations Manual -> Grant a property-based privilege using user tags].
+| As of Neo4j 2026.12, `abac.native.user_tags()` can additionally be used in a xref:functions/list.adoc#functions-coll-hasAnyOf[`coll.hasAnyOf()`] predicate in the `WHERE` clause of a property-based privilege `GRANT` command.
+For more information, see the link:{neo4j-docs-base-uri}/operations-manual/current/authentication-authorization/property-based-access-control/#grant-privilege-based-on-list-intersection[Operations Manual -> Grant a property-based privilege based on list intersection].
 | The function returns an empty list if the user has no tags.
 | When evaluating the function in link:{neo4j-docs-base-uri}/operations-manual/current/authentication-authorization/attribute-based-access-control/#linking-external-users-to-native[conjunction with external authentication], the function will return an empty list if the native user is not found (unless link:{neo4j-docs-base-uri}/operations-manual/current/configuration/configuration-settings/#config_dbms.security.require_local_user[`dbms.security.require_local_user`] is set to `true`, in which case the absence of a native user will prevent the user from authenticating).
 |===
@@ -50,7 +56,9 @@ SET CONDITION 'admin' IN abac.native.user_tags()
 ----
 // end::functions_security_abac.native.user_tags[]
 
-.Grant a property-based privilege using native user tags
+The following property rule grants its role permission to `READ` all properties on `Document` nodes whose `classification` property matches one of the native user's tags.
+
+.Grant a property-based privilege based on a single-valued property using native user tags
 // tag::functions_security_abac.native.user_tags_grant[]
 [source, cypher]
 ----
@@ -58,6 +66,17 @@ GRANT READ {*} ON GRAPH * FOR (n:Document)
 WHERE n.classification IN abac.native.user_tags() TO regularUsers
 ----
 // end::functions_security_abac.native.user_tags_grant[]
+
+The following property rule instead grants permission on `Document` nodes whose _list-valued_ `classifications` property contains at least one of the native user's tags.
+
+.Grant a property-based privilege based on a list-valued property using native user tags
+// tag::functions_security_abac.native.user_tags_grant_list[]
+[source, cypher]
+----
+GRANT READ {*} ON GRAPH * FOR (n:Document)
+WHERE coll.hasAnyOf(n.classifications, abac.native.user_tags()) TO regularUsers
+----
+// end::functions_security_abac.native.user_tags_grant_list[]
 
 ======
 
@@ -112,7 +131,11 @@ SET CONDITION abac.oidc.user_attribute('department') = 'sales'
 
 .Considerations
 |===
-| `abac.plugin.user_tags()` cannot be called directly in queries. It can only be used in the condition of a `CREATE AUTH RULE` or `ALTER AUTH RULE` command.
+| `abac.plugin.user_tags()` cannot be called directly in queries. Prior to Neo4j 2026.12 it could only be used in the condition of a `CREATE AUTH RULE` or `ALTER AUTH RULE` command.
+| As of Neo4j 2026.12, `abac.plugin.user_tags()` can also be used in PBAC property rules, in addition to its existing use in auth rule conditions.
+The function is allowed in either an `IN` predicate or a xref:functions/list.adoc#functions-coll-hasAnyOf[`coll.hasAnyOf()`] predicate in the `WHERE` clause of a property-based privilege `GRANT` command.
+This allows a single privilege to grant different users different data access based on their tags, as long as at least one authorization plugin is configured as an ABAC provider.
+For more information, see the link:{neo4j-docs-base-uri}/operations-manual/current/authentication-authorization/property-based-access-control/#grant-privilege-using-user-tags[Operations Manual -> Grant a property-based privilege using user tags] and link:{neo4j-docs-base-uri}/operations-manual/current/authentication-authorization/property-based-access-control/#grant-privilege-based-on-list-intersection[Operations Manual -> Grant a property-based privilege based on list intersection].
 | The function returns the combined set of the tags supplied for the user by all authorization plugins listed in link:{neo4j-docs-base-uri}/operations-manual/current/configuration/configuration-settings/#config_dbms.security.abac.authorization_providers[`dbms.security.abac.authorization_providers`]. Therefore, if multiple plugins are configured, it is not possible to query the tags supplied by an individual plugin.
 | The function returns an empty list if no plugins supply any tags for the user.
 |===
@@ -122,7 +145,7 @@ SET CONDITION abac.oidc.user_attribute('department') = 'sales'
 
 The following auth rule grants its role when the user is assigned with the `admin` tag by an link:{neo4j-docs-base-uri}/java-reference/current/extending-neo4j/security-plugins/[authorization plugin].
 
-.Query
+.Grant a role using plugin user tags
 // tag::functions_security_abac.plugin.user_tags[]
 [source, cypher]
 ----
@@ -130,5 +153,27 @@ CREATE AUTH RULE pluginAdminRule
 SET CONDITION 'admin' IN abac.plugin.user_tags()
 ----
 // end::functions_security_abac.plugin.user_tags[]
+
+The following property rule grants its role permission to `TRAVERSE` all `MESSAGED` relationships whose `department` property matches one of the user's plugin-provided tags.
+
+.Grant a property-based privilege based on a single-valued property using plugin user tags
+// tag::functions_security_abac.plugin.user_tags_grant[]
+[source, cypher]
+----
+GRANT TRAVERSE ON GRAPH * FOR ()-[r:MESSAGED]-()
+WHERE r.department IN abac.plugin.user_tags() TO regularUsers
+----
+// end::functions_security_abac.plugin.user_tags_grant[]
+
+The following property rule instead grants permission on `MESSAGED` relationships whose _list-valued_ `departments` property contains at least one of the user's plugin-provided tags.
+
+.Grant a property-based privilege based on a list-valued property using plugin user tags
+// tag::functions_security_abac.plugin.user_tags_grant_list[]
+[source, cypher]
+----
+GRANT TRAVERSE ON GRAPH * FOR ()-[r:MESSAGED]-()
+WHERE coll.hasAnyOf(r.departments, abac.plugin.user_tags()) TO regularUsers
+----
+// end::functions_security_abac.plugin.user_tags_grant_list[]
 
 ======
